@@ -1,6 +1,6 @@
 // Service Worker - PWA 离线缓存
 // 版本号升级后会自动清理旧缓存（activate 阶段）
-const CACHE_VERSION = 'hamboo-ws-v3';
+const CACHE_VERSION = 'hamboo-ws-v4'; // A 波同步层重写：旧缓存 js 与新 index.html 契约不兼容，强制全量刷新（C 波 SWR 后不再依赖人工 bump）
 
 // 预缓存清单
 const PRECACHE_URLS = [

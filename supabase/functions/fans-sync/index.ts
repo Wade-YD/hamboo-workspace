@@ -89,13 +89,12 @@ Deno.serve(async (req) => {
   const { data: { user: authUser } } = await user.auth.getUser();
   if (!authUser) return fail('UNAUTHORIZED', 401);
 
-  // ---- GET ?action=accounts：账号列表（映射面板备用）----
-  if (req.method === 'GET') {
-    const { data, error } = await admin.from('workspace_data')
-      .select('data').eq('module', 'accounts').maybeSingle();
-    if (error) return fail('DB_READ_FAILED', 500, error.message);
-    const list = Array.isArray(data?.data) ? data.data : [];
-    return json({ accounts: list.map((a) => ({ id: a.id, platform: a.platform, name: a.name })) });
+  // ---- 所有者校验：仅限配置的 OWNER_EMAIL；secret 未配置时保持旧行为并告警（不猜测邮箱）----
+  const owner = Deno.env.get('OWNER_EMAIL');
+  if (owner) {
+    if (authUser.email !== owner) return fail('FORBIDDEN', 403);
+  } else {
+    console.warn('OWNER_EMAIL_UNSET: owner check skipped, any authenticated user may trigger fetch');
   }
 
   if (req.method !== 'POST') return fail('METHOD_NOT_ALLOWED', 405);

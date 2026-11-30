@@ -34,6 +34,21 @@ CREATE TABLE workspace_data (
 CREATE INDEX idx_ws_user ON workspace_data(user_id);
 CREATE INDEX idx_ws_module ON workspace_data(module);
 
+-- 服务端时钟：updated_at 由数据库统一写入，客户端不依赖本机时钟判断新旧
+-- （LWW 与 Realtime 回声消除都依赖该字段；触发器缺失时客户端时间戳兜底）
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_ws_updated_at ON workspace_data;
+CREATE TRIGGER trg_ws_updated_at
+  BEFORE INSERT OR UPDATE ON workspace_data
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 -- 唯一约束：一个用户一个模块只允许一行（应用层 upsert 依赖 onConflict: 'user_id,module'）
 -- 注意：现网加约束前先核查并去重重复行，见交接文档 / 变更 fix-p0-data-safety 组 9
 ALTER TABLE workspace_data ADD CONSTRAINT workspace_data_user_module_unique UNIQUE (user_id, module);
