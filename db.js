@@ -581,10 +581,12 @@ async function initCloudData() {
     .select('module, data, updated_at')
     .eq('user_id', user.id);
 
-  const specs = [
-    ['todos', []], ['accounts', null], ['metrics', []], ['ideas', []], ['diets', []],
-    ['ledger', []], ['weights', []], ['heightCm', { v: 160 }], ['budget', null], ['photos', []]
-  ];
+  const specs = (typeof MODULES !== 'undefined')
+    ? Object.keys(MODULES).map(m => [m, MODULES[m].default])
+    : [ // 注册表缺失时的兜底清单（脚本加载顺序异常）
+      ['todos', []], ['accounts', null], ['metrics', []], ['ideas', []], ['diets', []],
+      ['ledger', []], ['weights', []], ['heightCm', { v: 160 }], ['budget', null], ['photos', []]
+    ];
   const byModule = {};
   if (!error && Array.isArray(rows)) {
     for (const row of rows) byModule[row.module] = row;
@@ -638,36 +640,15 @@ async function initCloudData() {
 // ====== 实时同步监听 ======
 let realtimeChannel = null;
 
-// 读取 index.html 侧的内存模块变量（db.js 与其共享全局词法作用域）
+// 读取 index.html 侧的内存模块变量（经 MODULES 注册表；typeof 守卫仅兜"脚本解析失败"——
+// TDZ 阶段的 const 会抛 ReferenceError，当前调用时序均在内联脚本完成后，属安全约定）
 function getLocalModule(module) {
-  switch (module) {
-    case 'todos': return todos;
-    case 'accounts': return accounts;
-    case 'metrics': return metrics;
-    case 'ideas': return ideas;
-    case 'diets': return diets;
-    case 'ledger': return ledger;
-    case 'weights': return weights;
-    case 'heightCm': return { v: heightCm };
-    case 'budget': return budget;
-    case 'photos': return photos;
-  }
+  if (typeof MODULES !== 'undefined' && MODULES[module] && MODULES[module].get) return MODULES[module].get();
   return undefined;
 }
 
 function setLocalModule(module, value) {
-  switch (module) {
-    case 'todos': todos = value || []; break;
-    case 'accounts': accounts = value; break;
-    case 'metrics': metrics = value || []; break;
-    case 'ideas': ideas = value || []; break;
-    case 'diets': diets = value || []; break;
-    case 'ledger': ledger = value || []; break;
-    case 'weights': weights = value || []; break;
-    case 'heightCm': heightCm = value?.v || 160; break;
-    case 'budget': budget = value; break;
-    case 'photos': photos = value || []; break;
-  }
+  if (typeof MODULES !== 'undefined' && MODULES[module] && MODULES[module].set) { MODULES[module].set(value); return; }
 }
 
 // 删除 → 墓碑（从内存移除 + 登记墓碑；写入时随 payload 同步到另一端。Wave D 升级为可撤销删除）
@@ -737,8 +718,12 @@ async function resetCloudState() {
   cloudDataReady = false;
   cloudDegraded = false;
   disableRealtime();
-  todos = []; accounts = null; metrics = null; ideas = []; diets = [];
-  ledger = []; weights = []; heightCm = 160; budget = null; photos = [];
+  if (typeof MODULES !== 'undefined') {
+    for (const m in MODULES) setLocalModule(m, MODULES[m].default); // 注册表驱动，防漏模块
+  } else {
+    todos = []; accounts = null; metrics = null; ideas = []; diets = [];
+    ledger = []; weights = []; heightCm = 160; budget = null; photos = [];
+  }
   tombstones = {}; saveTombstones(); // 墓碑按用户隔离，登出清空
   await clearLocalData();
 }

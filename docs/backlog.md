@@ -23,6 +23,8 @@
 - [ ] toast 淡出后按钮 pointer-events 仍 auto 可点（无害但有卫生问题）：showToast 超时里顺带 remove 按钮。（Oracle D 波审查 P2-10）
 - [ ] 撤销窗口内他端 Realtime 推送：删除先落定后仍有 ~0.5-1s 闪回（commit 走 180ms 防抖未上云，cloudLoad 立即拉回旧远端）；终态正确，可选优化=pending 模块的 cloudLoad 结果延迟到窗口结束后应用。（Oracle D 波复审新发现 1）
 - [ ] 登出前 5s 窗口内的删除传播丢失：commit 防抖未落时 resetCloudState 已清墓碑/队列，下次登录 mergeById 并回（数据不丢，重删即可）；根治=logout 绕过防抖同步落定，或 resetCloudState 保留本会话新增墓碑跨登录重放。（Oracle D 波复审新发现 2）
+- [ ] onclick 内插约束（备忘）：`onclick="f('${id}')"` 中 id 必须永远是 uid() 字母数字——esc() 的 &#39; 在 JS 字符串上下文会先实体解码，用户自由文本塞进去仍可闭合字符串注入；远期迁 data-* + 事件委托。（Oracle E 波审查 P2-3）
+- [ ] pgLimit 不随登出重置：登出→同页登录后上一会话「加载更多」展开量保留（纯外观）；可在登录完成路径加 `pgLimit=PG_PAGE`。（Oracle E 波审查 P2-4）
 
 ## 待用户操作（无人值守无法完成）
 

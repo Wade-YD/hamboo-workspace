@@ -4,7 +4,6 @@
   "description": "新媒体运营效率中心 · 云端同步",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait",
   "theme_color": "#FFFFFF",
   "background_color": "#FFFFFF",
   "icons": [
