@@ -1168,7 +1168,23 @@ async function addDiet(){
   const kcal=Math.round(per*qty);
   const files=$('dImgs').files;
   const imgs=[];
-  for(const f of files){ if(f.type.startsWith('image/')) imgs.push(await fileToDataURL(f,600,0.8)); }
+  const wantImg=[...files].filter(f=>f.type.startsWith('image/')).length;
+  if(wantImg){
+    const { data: { user } } = await supabase.auth.getUser();
+    if(!user && isOnline()) return alert('请先登录');
+    if(!user){
+      // 离线回退 base64（与 A 波前行为一致）；幂等迁移会在下次联网时自动补迁 Storage
+      for(const f of files){ if(f.type.startsWith('image/')) imgs.push(await fileToDataURL(f,800,0.8)); }
+    } else {
+      for(const f of files){
+        if(f.type.startsWith('image/')){
+          try{ imgs.push(await uploadImage(f,user.id,{dir:'diet',maxDim:800,quality:0.8})); }
+          catch(e){ console.error('diet img upload failed:',e); }
+        }
+      }
+      if(imgs.length<wantImg) alert('部分图片上传失败，已保存文字部分');
+    }
+  }
   diets.push({id:uid(),date:$('dDate').value||todayStr(),meal:$('dMeal').value,food,kcal,qty:per?qty:1,imgs});
   cloudSave('diets',diets);
   $('dFood').value=''; $('dKcal').value=''; $('dQty').value='1'; updateKcalHint();
@@ -1280,7 +1296,7 @@ function renderDiet(){
     html+=`<div class="meal-group"><div class="mg-title">${g}</div>`+
       items.map(d=>{
         total+=d.kcal;
-        const imgs=(d.imgs||[]).map((s,i)=>`<img src="${s}" onclick="openDietLightById('${d.id}',${i})" loading="lazy" alt="">`).join('');
+        const imgs=(d.imgs||[]).map((s,i)=>`<img src="${dietImgSrc(s)}" onclick="openDietLightById('${d.id}',${i})" loading="lazy" alt="">`).join('');
         return `<div class="diet-item">
           <div class="di-main"><span>${esc(d.food)}</span><span>${d.kcal?(d.kcal+' kcal'+(d.qty>1?(' ×'+d.qty):'')):''} <span class="x-del" onclick="delDiet('${d.id}')">✕</span></span></div>
           ${imgs?`<div class="diet-imgs">${imgs}</div>`:''}
@@ -1348,7 +1364,7 @@ function renderDietCalendar(){
     const dayItems=diets.filter(d=>d.date===c.date);
     const kcal=dayItems.reduce((s,d)=>s+(d.kcal||0),0);
     const imgs=dayItems.flatMap(d=>d.imgs||[]).slice(0,4);
-    const imgGrid=imgs.length?`<div class="diet-cal-imgs ${imgs.length===1?'single':''}">${imgs.map((s,i)=>`<img src="${s}" onclick="event.stopPropagation();openDietLight('${c.date}',${i})" loading="lazy" alt="">`).join('')}</div>`:'';
+    const imgGrid=imgs.length?`<div class="diet-cal-imgs ${imgs.length===1?'single':''}">${imgs.map((s,i)=>`<img src="${dietImgSrc(s)}" onclick="event.stopPropagation();openDietLight('${c.date}',${i})" loading="lazy" alt="">`).join('')}</div>`:'';
     html+=`<td class="${dayItems.length?'has':''} ${c.date===today?'today':''}" onclick="pickDietDate('${c.date}')">
       <span class="dnum">${c.d}</span>
       ${kcal?`<div class="diet-cell-kcal">${kcal}</div>`:''}
@@ -1364,12 +1380,12 @@ function pickDietDate(date){
 }
 function openDietLight(date,idx){
   const items=diets.filter(d=>d.date===date);
-  lightImgs=items.flatMap(d=>d.imgs||[]);
+  lightImgs=items.flatMap(d=>(d.imgs||[]).map(dietImgSrc));
   lightIdx=idx||0; showLight();
 }
 function openDietLightById(id,idx){
   const d=diets.find(x=>x.id===id); if(!d) return;
-  lightImgs=d.imgs||[]; lightIdx=idx||0; showLight();
+  lightImgs=(d.imgs||[]).map(dietImgSrc); lightIdx=idx||0; showLight();
 }
 
 /* ================= 账本记录 ================= */
@@ -1601,28 +1617,78 @@ function fileToDataURL(file,maxDim,quality){
   });
 }
 
-// 上传图片到 Supabase Storage
-async function uploadPhoto(file, userId) {
-  const compressed = await fileToDataURL(file, 1080, 0.82);
-  // Convert dataURL to Blob
+// 通用图片上传：压缩 → Storage（一年缓存头，文件名唯一可永久缓存）→ {url, path}
+async function uploadImage(file, userId, opts) {
+  const o = Object.assign({ dir: '', maxDim: 1080, quality: 0.82 }, opts || {});
+  const compressed = await fileToDataURL(file, o.maxDim, o.quality);
   const res = await fetch(compressed);
   const blob = await res.blob();
-  const ext = file.name.split('.').pop() || 'jpg';
-  const filename = `${Date.now()}_${Math.random().toString(36).slice(2,6)}.${ext}`;
-  const path = `${userId}/${filename}`;
+  const filename = `${Date.now()}_${Math.random().toString(36).slice(2,6)}.jpg`;
+  const dirPart = o.dir ? o.dir + '/' : '';
+  const path = `${userId}/${dirPart}${filename}`;
 
   const { data, error } = await supabase.storage
     .from('photos')
-    .upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+    .upload(path, blob, { contentType: 'image/jpeg', upsert: false, cacheControl: '31536000' });
 
   if (error) throw error;
 
-  // Get public URL
   const { data: { publicUrl } } = supabase.storage
     .from('photos')
     .getPublicUrl(path);
 
   return { path, url: publicUrl };
+}
+// 兼容旧调用（照片墙 1080px/0.82）
+async function uploadPhoto(file, userId) { return uploadImage(file, userId); }
+
+// 取图片显示地址：兼容历史 base64 与 {url,path}
+function dietImgSrc(s) { return typeof s === 'string' ? s : ((s && s.url) || ''); }
+
+/* ===== 饮食图片 base64 → Storage 幂等迁移（B 波）：逐条上传替换，失败保留原值下次重试 ===== */
+let dietMigrating = false;
+async function migrateDietImages() {
+  if (dietMigrating) return;
+  const pending = [];
+  for (const d of diets) {
+    (d.imgs || []).forEach((s, i) => {
+      if (typeof s === 'string' && s.indexOf('data:') === 0) pending.push({ d, i, s });
+      // 对象形态（{url:'data:…'}）无写入方产生，属死分支（Oracle B 波 P3-1），不再兼容
+    });
+  }
+  if (!pending.length) return;
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return; // 未登录/离线：下次启动重试
+  dietMigrating = true;
+  let done = 0;
+  showToast(`正在迁移饮食图片 0/${pending.length}`);
+  try {
+    for (const p of pending) {
+      try {
+        // 按 id 在 live 数组重新定位：迁移期间 diets 绑定可能被队列重放/Realtime 换绑，
+        // 写扫描时的旧引用会落到孤儿对象（永不收敛）；槽位已不是 base64 说明被并发动过，跳过
+        const liveDiet = diets.find(x => x && x.id === p.d.id);
+        const slot = liveDiet && liveDiet.imgs ? liveDiet.imgs[p.i] : null;
+        if (!slot || typeof slot !== 'string' || slot.indexOf('data:') !== 0) continue;
+        const res = await fetch(slot);          // dataURL → Blob
+        const blob = await res.blob();
+        const path = `${user.id}/diet/mig_${Date.now()}_${Math.random().toString(36).slice(2,6)}.jpg`;
+        const { error } = await supabase.storage.from('photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false, cacheControl: '31536000' });
+        if (error) throw error;
+        const { data: { publicUrl } } = supabase.storage.from('photos').getPublicUrl(path);
+        liveDiet.imgs[p.i] = { url: publicUrl, path }; // 就地替换（live 对象）
+        cloudSave('diets', diets);              // 写链防抖合并，中断只丢未落库的替换（下次重传，无害）
+        done++;
+        if (done % 3 === 0 || done === pending.length) showToast(`正在迁移饮食图片 ${done}/${pending.length}`);
+      } catch (e) {
+        console.warn('diet migrate failed, keep base64:', e);
+      }
+    }
+  } finally {
+    dietMigrating = false;
+  }
+  if (typeof flushPendingWrites === 'function') flushPendingWrites();
+  showToast(done === pending.length ? `饮食图片迁移完成（${done} 张）` : `饮食图片迁移完成 ${done}/${pending.length}（其余下次重试）`);
 }
 
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -1754,14 +1820,11 @@ async function delPhoto(id){
 
   const post = photos.find(p => p.id === id);
 
-  // Delete images from Storage（撤销窗口延迟删除在 D 波加入）
+  // Delete images from Storage（批量单请求；撤销窗口延迟删除在 D 波加入）
   if (post && post.imgs) {
-    for (const img of post.imgs) {
-      if (img.path) {
-        try {
-          await supabase.storage.from('photos').remove([img.path]);
-        } catch(e) { /* silent */ }
-      }
+    const paths = post.imgs.filter(img => img && img.path).map(img => img.path);
+    if (paths.length) {
+      try { await supabase.storage.from('photos').remove(paths); } catch(e) { /* silent */ }
     }
   }
 
@@ -1774,14 +1837,14 @@ async function delPhoto(id){
 
 async function clearPhotos(){
   if(!confirm('确定清空全部照片记录？此操作不可恢复！')) return;
+  const paths = [];
   for (const p of photos) {
-    if (p.imgs) {
-      for (const img of p.imgs) {
-        if (img.path) {
-          try { await supabase.storage.from('photos').remove([img.path]); } catch(e) {}
-        }
-      }
+    if (p.imgs) for (const img of p.imgs) {
+      if (img && img.path) paths.push(img.path);
     }
+  }
+  if (paths.length) {
+    try { await supabase.storage.from('photos').remove(paths); } catch(e) { /* silent */ }
   }
   photos.forEach(p=>markDeleted('photos', p.id));
   cloudSave('photos', []);
@@ -1884,7 +1947,10 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
    同步渲染会崩；用户提前输入则会被云端数据覆盖）。db.js 的 initCloudData 完成时
    会调用 window.__onCloudReady() 解锁；10 秒超时兜底，加载异常时不永久锁死界面。 */
 document.body.setAttribute('data-loading','');
-window.__onCloudReady=function(){ document.body.removeAttribute('data-loading'); };
+window.__onCloudReady=function(){
+  document.body.removeAttribute('data-loading');
+  if(typeof migrateDietImages==='function') migrateDietImages(); // B 波：饮食图片幂等迁移
+};
 /* 30 秒超时降级：解锁界面但写入只入队（db.js 就绪守卫兜底），状态条提示"云端未连接" */
 setTimeout(function(){
   if(!document.body.hasAttribute('data-loading')) return;
