@@ -15,16 +15,17 @@
 <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Caveat:wght@500;600&display=swap" rel="stylesheet">
-<script src="chart.umd.min.js"></script>
+<link rel="preconnect" href="https://qcrgrgiyqxaqzzqrauzl.supabase.co" crossorigin>
 <script src="supabase.min.js"></script>
 <script src="data/hotspots.js"></script>
 <style>
+  /* 本地字体（C 波）：替代 Google Fonts 渲染阻塞资源；Ma Shan Zheng 按站内文案子集化(586字/231KB)，Caveat 为官方 latin 变量字体 */
+  @font-face{font-family:'Ma Shan Zheng';src:url('fonts/MaShanZheng.subset.woff2') format('woff2');font-weight:400;font-display:swap;}
+  @font-face{font-family:'Caveat';src:url('fonts/Caveat-latin.woff2') format('woff2');font-weight:400 700;font-display:swap;}
   :root{
     --white:#FFFFFF; --ink:#000000; --line:#E5E5E5; --sub:#8C8C8C; --pink:#E9C5BC;
     --bg:#FFFFFF; --card:#FFFFFF; --text:#000000; --brand:#000000; --brand2:#000000;
-    --hw:'Ma Shan Zheng',cursive; --hw-en:'Caveat',cursive;
+    --hw:'Ma Shan Zheng','Caveat',cursive; --hw-en:'Caveat',cursive;
     --radius:14px;
   }
   *{margin:0;padding:0;box-sizing:border-box}
@@ -1015,8 +1016,27 @@ function batchSnapshotToday(){
   }
   cloudSave('metrics',metrics); renderMatrix(); renderHome(); alert(`已为 ${n} 个账号补录今日快照`);
 }
+/* 图表库按需加载（C 波）：首屏不下载 205KB，首次绘图时注入 */
+let _chartLibPromise=null;
+function loadChartLib(){
+  if(typeof Chart!=='undefined') return Promise.resolve();
+  if(!_chartLibPromise){
+    _chartLibPromise=new Promise((resolve,reject)=>{
+      const s=document.createElement('script');
+      s.src='chart.umd.min.js';
+      s.onload=()=>resolve();
+      s.onerror=()=>{ _chartLibPromise=null; reject(new Error('chart.js 加载失败')); };
+      document.head.appendChild(s);
+    });
+  }
+  return _chartLibPromise;
+}
+/* 图表可见性守卫：canvas 所在 section 未展示（display:none）时不加载/绘制图表库，
+   go() 导航到页时会按页重渲补绘，Realtime 推送隐藏页跳过绘制也无碍 */
+function chartCanvasVisible(id){ const el=$(id); return !!(el && el.offsetParent); }
 function renderCharts(){
-  if(typeof Chart==='undefined') return;
+  if(!chartCanvasVisible('fansChart')) return;
+  if(typeof Chart==='undefined'){ loadChartLib().then(()=>renderCharts()).catch(()=>{}); return; }
   const mono=['#000000','#666666','#999999','#bcbcbc','#d8d8d8'];
   const dash=[[],[6,4],[2,3],[8,4,2,4],[3,3]];
   // 近30天
@@ -1170,7 +1190,8 @@ async function addDiet(){
   const imgs=[];
   const wantImg=[...files].filter(f=>f.type.startsWith('image/')).length;
   if(wantImg){
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session && session.user;
     if(!user && isOnline()) return alert('请先登录');
     if(!user){
       // 离线回退 base64（与 A 波前行为一致）；幂等迁移会在下次联网时自动补迁 Storage
@@ -1305,8 +1326,9 @@ function renderDiet(){
   }
   $('dietDay').innerHTML=html||'<div class="empty">这一天还没有记录</div>';
   if(html) $('dietDay').innerHTML+=`<div class="kcal-total">当日合计 <b>${total}</b> kcal</div>`;
-  // 近7天热量图
-  if(typeof Chart==='undefined') return;
+  // 近7天热量图（按需加载：库未就绪时注入后重绘本模块）
+  if(!chartCanvasVisible('kcalChart')) return;
+  if(typeof Chart==='undefined'){ loadChartLib().then(()=>renderDiet()).catch(()=>{}); return; }
   const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);days.push(d.toLocaleDateString('sv'));}
   const data=days.map(d=>diets.filter(x=>x.date===d).reduce((s,x)=>s+x.kcal,0));
   kcalChart?.destroy();
@@ -1451,7 +1473,7 @@ function renderLedger(){
     bn.textContent=over?('已超支 ¥'+fmt(expense-budget)+'（'+pct.toFixed(0)+'%）'):('已用 ¥'+fmt(expense)+' · 剩余 ¥'+fmt(budget-expense)+'（'+pct.toFixed(0)+'%）');
     bn.style.color=over?'var(--ink)':'var(--sub)';
   }else{bt.textContent='未设置';bf.style.width='0';bn.textContent='点「未设置」填写月度预算';bn.style.color='var(--sub)';}
-  if(typeof Chart!=='undefined'){
+  const drawLedgerChart=()=>{
     const byCat={};
     cur.filter(r=>r.type==='支出').forEach(r=>byCat[r.cat]=(byCat[r.cat]||0)+r.amount);
     const labels=Object.keys(byCat),data=Object.values(byCat);
@@ -1460,6 +1482,9 @@ function renderLedger(){
     ledgerChart=new Chart($('ledgerChart'),{type:'doughnut',
       data:{labels,datasets:[{data,backgroundColor:labels.map((_,i)=>palette[i%palette.length]),borderWidth:1,borderColor:'#fff'}]},
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{font:{size:11},color:'#000'}}}}});
+  };
+  if(chartCanvasVisible('ledgerChart')){
+    if(typeof Chart==='undefined'){ loadChartLib().then(drawLedgerChart).catch(()=>{}); } else drawLedgerChart();
   }
   if(!cur.length){$('ledgerList').innerHTML='<div class="empty">这个月还没有账单，上面记一笔吧</div>';return;}
   const byDate={};
@@ -1586,13 +1611,16 @@ function renderWeight(){
   } else {
     $('wtLatest').textContent='-';$('wtDiff').textContent='-';$('wtBmiVal').textContent='-';
   }
-  if(typeof Chart!=='undefined'){
+  const drawWeightChart=()=>{
     const days=[];for(let i=29;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);days.push(d.toLocaleDateString('sv'));}
     const data=days.map(d=>wmap[d]??null);
     weightChart?.destroy();
     weightChart=new Chart($('weightChart'),{type:'line',
       data:{labels:days.map(d=>d.slice(5)),datasets:[{label:'体重 (kg)',data,borderColor:'#000000',backgroundColor:'transparent',tension:.3,spanGaps:true,pointRadius:3}]},
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{grace:'8%',ticks:{color:'#8C8C8C'},grid:{color:'#E5E5E5'}},x:{ticks:{color:'#8C8C8C'},grid:{display:false}}}}});
+  };
+  if(chartCanvasVisible('weightChart')){
+    if(typeof Chart==='undefined'){ loadChartLib().then(drawWeightChart).catch(()=>{}); } else drawWeightChart();
   }
 }
 
@@ -1657,7 +1685,8 @@ async function migrateDietImages() {
     });
   }
   if (!pending.length) return;
-  const { data: { user } } = await supabase.auth.getUser();
+  const { data: { session } } = await supabase.auth.getSession();
+  const user = session && session.user;
   if (!user) return; // 未登录/离线：下次启动重试
   dietMigrating = true;
   let done = 0;
@@ -1728,7 +1757,8 @@ async function publishPhoto(){
   if (btn) { btn.textContent = '上传中...'; btn.disabled = true; }
 
   try {
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session && session.user;
     if (!user) { alert('请先登录'); return; }
 
     const imgs = [];
@@ -1871,8 +1901,22 @@ const BACKUP_MODULES=['todos','accounts','metrics','ideas','diets','ledger','wei
 async function exportBackup(){
   try{
     const data={version:2,exportedAt:new Date().toISOString(),modules:{}};
-    for(const m of BACKUP_MODULES){ data.modules[m]=await cloudLoad(m,null); }
-    data.modules.photos=photos; // photos 已内存化，直接取当前值
+    // 在线：单次查询取全部模块；离线/失败：回退内存（含未同步修改）
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session && session.user;
+    let fromCloud=false;
+    if(user && isOnline()){
+      const { data: rows, error } = await supabase.from('workspace_data').select('module,data').eq('user_id', user.id);
+      if(!error && Array.isArray(rows)){
+        for(const r of rows) data.modules[r.module]=r.data;
+        fromCloud=true;
+      }
+    }
+    if(!fromCloud){
+      for(const m of BACKUP_MODULES){ data.modules[m]=getLocalModule(m); }
+      data.modules.photos=photos;
+      data.fromLocal=true;
+    }
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
     const a=document.createElement('a');
     a.href=URL.createObjectURL(blob);

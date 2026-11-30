@@ -300,7 +300,8 @@ async function doSyncModule(module, value, fromQueue = false) {
   }
 
   try {
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session && session.user;
     if (!user) {
       if (!fromQueue) await addToQueue(module, value);
       updateOnlineStatus();
@@ -411,7 +412,8 @@ async function processQueue() {
     const queue = await getQueue();
     if (queue.length === 0) { resetBackoff(); return; }
 
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session && session.user;
     if (!user) return; // 未登录：暂停，不重试
 
     // 按入队时间升序重放，保证同模块最新值最后写入
@@ -504,7 +506,8 @@ let cloudDegraded = false; // 降级模式：加载失败时写入仅入队，�
 async function loadModuleState(module, defaultVal = null) {
   if (isOnline()) {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session && session.user;
       if (user) {
         const { data, error } = await supabase
           .from('workspace_data')
@@ -557,31 +560,51 @@ async function initCloudData() {
   if (cloudDataReady) return;
   cloudDataReady = true;
 
-  const { data: { user } } = await supabase.auth.getUser();
+  // getSession 本地读取，不触网（getUser 会打 /auth/v1/user）
+  const { data: { session } } = await supabase.auth.getSession();
+  const user = session && session.user;
   if (!user) { cloudDataReady = false; return; }
+
+  // 单次查询取回全部模块（含 updated_at 基线）：冷启动 20+ 请求 → 2 次 API 调用
+  const { data: rows, error } = await supabase
+    .from('workspace_data')
+    .select('module, data, updated_at')
+    .eq('user_id', user.id);
 
   const specs = [
     ['todos', []], ['accounts', null], ['metrics', []], ['ideas', []], ['diets', []],
     ['ledger', []], ['weights', []], ['heightCm', { v: 160 }], ['budget', null], ['photos', []]
   ];
-  let anyFailed = false;
-  const res = await Promise.all(specs.map(async ([m, d]) => [m, await loadModuleState(m, d)]));
-
-  for (const [m, r] of res) {
-    const def = specs.find(s => s[0] === m)[1];
-    if (r.state === 'found') {
-      setLocalModule(m, r.value);
-    } else if (r.state === 'missing') {
-      setLocalModule(m, def);
+  const byModule = {};
+  if (!error && Array.isArray(rows)) {
+    for (const row of rows) byModule[row.module] = row;
+  }
+  const hadError = !!error;
+  let anyFailed = hadError;
+  for (const [m, def] of specs) {
+    const row = byModule[m];
+    if (row && row.data !== null && row.data !== undefined) {
+      const { live } = splitPayload(m, row.data);
+      setLocalModule(m, normalizeIds(m, live));
+      await setCached(m, row.data); // 同步刷新本地缓存，保证单查询失败时的离线回退不是陈旧快照
+      if (row.updated_at) lastLocalWrite[m] = Date.parse(row.updated_at);
+    } else if (!hadError) {
+      setLocalModule(m, def); // 确认无行 → 默认值
     } else {
-      setLocalModule(m, (r.value === undefined || r.value === null) ? def : r.value);
+      // 查询失败：回退 IndexedDB 缓存
+      const cached = await getCached(m);
+      if (cached !== null && cached !== undefined) {
+        const { live } = splitPayload(m, cached);
+        setLocalModule(m, normalizeIds(m, (live === undefined) ? cached : live));
+      } else {
+        setLocalModule(m, def);
+      }
       anyFailed = true;
     }
   }
 
-  // 账号种子：仅当确认无行（missing）且在线时播种一次；metrics 永不播种（无演示数据）
-  const accRes = res.find(([m]) => m === 'accounts')[1];
-  if (accRes.state === 'missing' && isOnline()) {
+  // 账号种子：仅当在线且确认无行时播种一次；metrics 永不播种（无演示数据）
+  if (!hadError && !byModule['accounts'] && isOnline()) {
     accounts = [
       {id:'xhs1',platform:'小红书',name:'米妮汉堡包',status:'更新中',url:'https://xhslink.cn/m/6bavfH4LXdF',note:'主力账号'},
       {id:'xhs2',platform:'小红书',name:'426266',status:'更新中',url:'https://xhslink.cn/m/6GCcpvyLrwK',note:'13.5K 赞藏'},
@@ -648,7 +671,8 @@ function markDeleted(module, id) {
 
 function enableRealtime() {
   if (realtimeChannel) return; // 防止重复订阅
-  supabase.auth.getUser().then(({ data: { user } }) => {
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    const user = session && session.user;
     if (!user) return;
 
     realtimeChannel = supabase
