@@ -12,6 +12,17 @@
 - [ ] **D 波顺带**：Storage 孤儿对账——addDiet 先传图后建条目、迁移中断/竞态都会产生无引用文件；做一次「JSONB 引用集 vs Storage listing」对账清理（手动/边车脚本）。（Oracle B 波审查 P2-1）
 - [ ] 迁移期逐张写的全量序列化开销（stampChanged+快照比对 2 次 JSON.stringify + 整包 IDB 写）：一次性成本随迁移递减，不修；实测卡顿则把进度 toast 降到每 10 张。（Oracle B 波审查 P2-2）
 - [ ] 会话中途联网不触发饮食迁移：离线记的 base64 条目要等下次启动 `__onCloudReady` 才转 Storage；如需即时收敛，在 `online` 监听队列排空后补调 `migrateDietImages()`。（Oracle B 波审查 P3-2）
+- [ ] 导入前快照的失败警告是死代码：exportBackup 自吞异常，importBackup 的 catch 永不触发；修=preimport 分支 rethrow 或文案合一。（Oracle D 波审查 P2-1）
+- [ ] 导入汇总口径虚高：`await cloudSave` 实为防抖入队，alert 统计的是入队数非落库数；文案宜改「已开始导入，数据稍候自动刷新」。（Oracle D 波审查 P2-2）
+- [ ] 在线导出可能漏未同步改动且刷新备份时钟：降级态下队列里的本地编辑不进备份，摘要无标注，14 天提醒被假备份哑掉；修=导出前查 `getQueue().length`/`cloudDegraded` 并标注。（Oracle D 波审查 P2-3）
+- [ ] 导出类型校验对新库误报：fromCloud 下从未写过的模块 `v===undefined` 记入 bad 触发「类型异常」虚警；修=undefined 且 fromCloud 视为空模块。（Oracle D 波审查 P2-4）
+- [ ] delPhoto commit 的 async 形态脆弱（try/catch 只捕获同步抛错）：固化「commit 同步、异步自带 catch」或 `Promise.resolve(j.commit()).catch(...)`。（Oracle D 波审查 P2-6）
+- [ ] preimport 文件名用 UTC 口径与常规备份本地日期不一（UTC+8 晨间差一天）；统一本地时间。（Oracle D 波审查 P2-7）
+- [ ] 净增粉 0 显示"-"把合法 0 增与无数据混同（月/季表与 CSV）：0 显示 `±0`。（Oracle D 波审查 P2-8）
+- [ ] delDiet 不清理 Storage 文件（delPhoto 删、饮食只墓碑元数据）：B 波起即如此，孤儿对象；与 Storage 对账项一并处理。（Oracle D 波审查 P2-9）
+- [ ] toast 淡出后按钮 pointer-events 仍 auto 可点（无害但有卫生问题）：showToast 超时里顺带 remove 按钮。（Oracle D 波审查 P2-10）
+- [ ] 撤销窗口内他端 Realtime 推送：删除先落定后仍有 ~0.5-1s 闪回（commit 走 180ms 防抖未上云，cloudLoad 立即拉回旧远端）；终态正确，可选优化=pending 模块的 cloudLoad 结果延迟到窗口结束后应用。（Oracle D 波复审新发现 1）
+- [ ] 登出前 5s 窗口内的删除传播丢失：commit 防抖未落时 resetCloudState 已清墓碑/队列，下次登录 mergeById 并回（数据不丢，重删即可）；根治=logout 绕过防抖同步落定，或 resetCloudState 保留本会话新增墓碑跨登录重放。（Oracle D 波复审新发现 2）
 
 ## 待用户操作（无人值守无法完成）
 

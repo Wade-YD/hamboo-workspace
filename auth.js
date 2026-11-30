@@ -57,6 +57,7 @@ async function logout() {
   try {
     await supabase.auth.signOut();
   } catch (e) { /* 即使接口失败也执行本地清理 */ }
+  if (typeof commitPendingUndo === 'function') commitPendingUndo(); // 撤销窗口内删除在登出清理前落定
   await resetCloudState(); // db.js 提供的清理钩子
 
   document.getElementById('auth-overlay').classList.remove('hidden'); // 显示登录框

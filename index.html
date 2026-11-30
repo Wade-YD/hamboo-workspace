@@ -429,6 +429,7 @@ body[data-loading] #app-content::after{content:'数据加载中…';position:fix
         <div class="ym" id="homeYM"></div>
       </div>
     </div>
+    <div id="backupHint" style="display:none;font-size:12px;color:var(--sub);margin:-8px 0 14px;letter-spacing:.04em;cursor:pointer;text-decoration:underline" onclick="exportBackup()"></div>
     <div class="grid g4">
       <div class="card stat"><svg class="ico"><use href="#ic-check"/></svg><div class="num" id="stTodo">-</div><div class="lbl">今日待办</div><div class="sub" id="stTodoSub">未完成 / 总数</div></div>
       <div class="card stat"><svg class="ico"><use href="#ic-coin"/></svg><div class="num" id="stExpense">-</div><div class="lbl">本月支出</div><div class="sub" id="stExpenseSub">点账本看明细</div></div>
@@ -501,22 +502,22 @@ body[data-loading] #app-content::after{content:'数据加载中…';position:fix
     </div>
 
     <div class="card">
-      <h3>每日运营数据录入 <span class="hint">同一账号同一天重复提交会覆盖旧数据</span></h3>
+      <h3>每日运营数据录入 <span class="hint">录累计值（截至当日总数） · 同账号同日重复提交覆盖旧数据</span></h3>
       <div class="form-row">
         <select id="mAcc"></select>
         <input type="date" id="mDate">
-        <input type="number" id="mFans" placeholder="粉丝总数" style="width:110px">
-        <input type="number" id="mViews" placeholder="阅读/播放" style="width:110px">
-        <input type="number" id="mLikes" placeholder="点赞" style="width:90px">
-        <input type="number" id="mFavs" placeholder="收藏" style="width:90px">
-        <input type="number" id="mCmts" placeholder="评论" style="width:90px">
-        <input type="number" id="mPosts" placeholder="发布数" style="width:90px">
+        <input type="number" id="mFans" placeholder="累计粉丝" style="width:110px">
+        <input type="number" id="mViews" placeholder="累计阅读/播放" style="width:110px">
+        <input type="number" id="mLikes" placeholder="累计点赞" style="width:90px">
+        <input type="number" id="mFavs" placeholder="累计收藏" style="width:90px">
+        <input type="number" id="mCmts" placeholder="累计评论" style="width:90px">
+        <input type="number" id="mPosts" placeholder="累计发布数" style="width:90px">
         <button class="btn-p" onclick="saveMetric()">保存</button>
       </div>
       <div class="quick-actions">
         <button class="btn-o btn-sm" onclick="quickFillToday()">今天补录（填入选中账号）</button>
         <button class="btn-o btn-sm" onclick="batchSnapshotToday()">全部账号 · 今日快照</button>
-        <span class="hint">「今日快照」按各账号最近一次数据补一条今日记录，保证趋势连续；之后在上方改粉丝数再保存即可</span>
+        <span class="hint">「今日快照」复制各账号最近一次累计值到今天，保持趋势连续（当日无变化即沿用）；有变化在上方改数后保存</span>
       </div>
     </div>
 
@@ -532,7 +533,7 @@ body[data-loading] #app-content::after{content:'数据加载中…';position:fix
     </div>
 
     <div class="card">
-      <h3>月度统计 <span class="hint">按账号 × 月份自动汇总</span></h3>
+      <h3>月度统计 <span class="hint">录累计值 · 报表按区间差值（首条为基线）</span></h3>
       <div style="overflow-x:auto"><table id="monthTable"></table></div>
     </div>
 
@@ -864,7 +865,48 @@ function renderHome(){
   $('homeHot').innerHTML=allHot.map((i,idx)=>`<li><span class="tag tag-${idx<2?'red':'orange'}">${i.plat}</span>${i.title}</li>`).join('');
   const list=todos.filter(t=>!t.done).slice(0,5);
   $('homeTodo').innerHTML=list.length?list.map(t=>`<li><span class="tag ${priTag(t.pri)}">${t.pri}</span>${esc(t.text)}</li>`).join(''):'<div class="empty">今日无待办，去加一条吧</div>';
+  // 备份提醒（免费层无 PITR，手动备份是唯一灾备）：>14 天或从未备份时提示
+  const bh=$('backupHint');
+  if(bh){
+    const last=+localStorage.getItem('wb_last_backup_at')||0;
+    if(!last){ bh.style.display='block'; bh.textContent='还没有备份过 · 点击立即备份（本地 JSON）'; }
+    else{
+      const days=Math.floor((Date.now()-last)/86400000);
+      if(days>=14){ bh.style.display='block'; bh.textContent=`距上次备份已 ${days} 天 · 点击立即备份`; }
+      else bh.style.display='none';
+    }
+  }
 }
+
+/* ================= 可撤销删除（D 波） ================= */
+/* 同一时刻仅一个待提交删除：新删除立即提交上一个；
+   apply=本地立即移除并重渲 / undo=恢复快照 / commit=5 秒后真正删除（墓碑+同步+Storage） */
+let _pendingUndo=null;
+function commitPendingUndo(){
+  if(!_pendingUndo) return;
+  clearTimeout(_pendingUndo.timer);
+  const j=_pendingUndo; _pendingUndo=null;
+  try{ j.commit(); }catch(e){ console.warn('undo commit failed:',e); }
+}
+function removeWithUndo(opts){
+  commitPendingUndo();
+  _pendingUndo={
+    module: opts.module, // 供 Realtime 判断窗口内他端推送（先落定删除再应用远端）
+    commit: opts.commit,
+    undo: function(){
+      clearTimeout(this.timer);
+      _pendingUndo=null;
+      opts.undo();
+    },
+    timer: setTimeout(function(){
+      const j=_pendingUndo; _pendingUndo=null;
+      try{ j.commit(); }catch(e){ console.warn('undo commit failed:',e); }
+    },5000)
+  };
+  opts.apply();
+  showToast(opts.label||'已删除','撤销',function(){ if(_pendingUndo) _pendingUndo.undo(); },5000);
+}
+function pendingUndoModule(){ return _pendingUndo ? _pendingUndo.module : null; }
 
 /* ================= 待办 ================= */
 let todoFilter='all';
@@ -889,7 +931,16 @@ function renderTodos(){
     </div>`).join(''):'<div class="empty">这里空空如也</div>';
 }
 function toggleTodo(id){const t=todos.find(t=>t.id===id);t.done=!t.done;cloudSave('todos',todos);renderTodos();renderHome();}
-function delTodo(id){markDeleted('todos',id);cloudSave('todos',todos);renderTodos();renderHome();}
+function delTodo(id){
+  const snap=todos.slice();
+  removeWithUndo({
+    label:'已删除待办',
+    module:'todos',
+    apply:function(){ todos=todos.filter(function(t){return t.id!==id;}); renderTodos(); renderHome(); },
+    undo:function(){ todos=snap; renderTodos(); renderHome(); },
+    commit:function(){ markDeleted('todos',id); cloudSave('todos',todos); }
+  });
+}
 $('todoTabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{
   todoFilter=b.dataset.f;
   $('todoTabs').querySelectorAll('button').forEach(x=>x.classList.remove('on'));
@@ -937,9 +988,20 @@ function editAccount(id){
 }
 function delAccount(id){
   if(!confirm('删除该账号？其历史数据也会一并删除')) return;
-  metrics.filter(m=>m.accountId===id).forEach(m=>markDeleted('metrics',m.id));
-  markDeleted('accounts',id);
-  cloudSave('accounts',accounts); cloudSave('metrics',metrics); renderMatrix(); renderHome();
+  const doomedIds=metrics.filter(function(m){return m.accountId===id;}).map(function(m){return m.id;}); // apply 前捕获名单（apply 会把它们滤出内存）
+  const accSnap=accounts.slice(), metSnap=metrics.slice();
+  removeWithUndo({
+    label:'已删除账号（含历史数据）',
+    module:'metrics',
+    apply:function(){ accounts=accounts.filter(function(x){return x.id!==id;}); metrics=metrics.filter(function(m){return m.accountId!==id;}); renderMatrix(); renderHome(); },
+    undo:function(){ accounts=accSnap; metrics=metSnap; renderMatrix(); renderHome(); },
+    commit:function(){
+      doomedIds.forEach(function(x){markDeleted('metrics',x);}); // 名单墓碑（窗口内原记录已不在内存）
+      metrics.filter(function(m){return m.accountId===id;}).forEach(function(m){markDeleted('metrics',m.id);}); // 覆盖窗口内新增
+      markDeleted('accounts',id);
+      cloudSave('accounts',accounts); cloudSave('metrics',metrics);
+    }
+  });
 }
 /* 小红书粉丝一键刷新：调 fans-sync Edge Function（服务端带登录 cookie 抓取并写库）。
    前端仅更新本地数组用于即时显示，不重复 cloudSave——云端数据经 Realtime/下次 cloudLoad 对齐 */
@@ -1057,17 +1119,29 @@ function renderCharts(){
   viewChart=new Chart($('viewChart'),{type:'bar',data:{labels:d7.map(d=>d.slice(5)),datasets:dsViews},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{font:{size:11},color:'#000'}}},scales:{y:{ticks:{color:'#8C8C8C'},grid:{color:'#E5E5E5'}},x:{ticks:{color:'#8C8C8C'},grid:{display:false}}}}});
 }
-/* 月度汇总：账号×月 */
+/* 月度汇总：账号×月。口径（D 波）：录入为累计值，报表按相邻记录差值聚合
+   （跨月增量归入新月；首条记录作为基线不计增量；手动下修按 0 计） */
 function monthAgg(){
   const map={};
-  for(const m of metrics){
-    const mon=m.date.slice(0,7), key=m.accountId+'|'+mon;
-    if(!map[key]) map[key]={accountId:m.accountId,mon,views:0,likes:0,favs:0,cmts:0,posts:0,fansEnd:null,fansEndDate:'',fansStart:null,fansStartDate:'9999'};
-    const r=map[key];
-    r.views+=m.views||0; r.likes+=m.likes||0; r.favs+=m.favs||0; r.cmts+=m.cmts||0; r.posts+=m.posts||0;
-    if(m.fans!=null){
-      if(m.date>r.fansEndDate){r.fansEnd=m.fans;r.fansEndDate=m.date;}
-      if(m.date<r.fansStartDate){r.fansStart=m.fans;r.fansStartDate=m.date;}
+  const byAcc={};
+  for(const m of metrics){ if(!m||!m.date) continue; (byAcc[m.accountId]=byAcc[m.accountId]||[]).push(m); }
+  for(const acc in byAcc) byAcc[acc].sort((a,b)=>a.date.localeCompare(b.date));
+  for(const acc in byAcc){
+    let prev=null;
+    for(const cur of byAcc[acc]){
+      const mon=cur.date.slice(0,7), key=acc+'|'+mon;
+      if(!map[key]) map[key]={accountId:acc,mon,views:0,likes:0,favs:0,cmts:0,posts:0,fansDelta:0,fansEnd:null,fansEndDate:''};
+      const r=map[key];
+      if(prev){
+        r.views+=Math.max(0,(cur.views||0)-(prev.views||0));
+        r.likes+=Math.max(0,(cur.likes||0)-(prev.likes||0));
+        r.favs+=Math.max(0,(cur.favs||0)-(prev.favs||0));
+        r.cmts+=Math.max(0,(cur.cmts||0)-(prev.cmts||0));
+        r.posts+=Math.max(0,(cur.posts||0)-(prev.posts||0));
+        if(cur.fans!=null&&prev.fans!=null) r.fansDelta+=(cur.fans-prev.fans);
+      }
+      if(cur.fans!=null&&(r.fansEnd===null||cur.date>=r.fansEndDate)){ r.fansEnd=cur.fans; r.fansEndDate=cur.date; }
+      prev=cur;
     }
   }
   return Object.values(map).sort((a,b)=>b.mon.localeCompare(a.mon));
@@ -1075,10 +1149,10 @@ function monthAgg(){
 function renderMonth(){
   const rows=monthAgg();
   const accName=id=>{const a=accounts.find(a=>a.id===id);return a?esc(`${a.platform}·${a.name}`):esc(id);};
-  $('monthTable').innerHTML=`<tr><th>月份</th><th>账号</th><th>月末粉丝</th><th>净增粉</th><th>总阅读/播放</th><th>总点赞</th><th>总收藏</th><th>总评论</th><th>发布数</th></tr>`+
+  $('monthTable').innerHTML=`<tr><th>月份</th><th>账号</th><th>月末粉丝</th><th>净增粉</th><th>区间阅读/播放</th><th>区间点赞</th><th>区间收藏</th><th>区间评论</th><th>区间发布</th></tr>`+
     (rows.length?rows.map(r=>`<tr><td>${r.mon}</td><td>${accName(r.accountId)}</td><td>${fmt(r.fansEnd)}</td>
-      <td style="color:${(r.fansEnd-r.fansStart)>=0?'var(--ink)':'var(--sub)'}">${r.fansEnd!=null&&r.fansStart!=null?(r.fansEnd-r.fansStart>=0?'+':'')+fmt(r.fansEnd-r.fansStart):'-'}</td>
-      <td>${fmt(r.views)}</td><td>${fmt(r.likes)}</td><td>${fmt(r.favs)}</td><td>${fmt(r.cmts)}</td><td>${r.posts}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">暂无数据</td></tr>');
+      <td style="color:${r.fansDelta>=0?'var(--ink)':'var(--sub)'}">${r.fansDelta?(r.fansDelta>0?'+':'')+fmt(r.fansDelta):'-'}</td>
+      <td>${fmt(r.views)}</td><td>${fmt(r.likes)}</td><td>${fmt(r.favs)}</td><td>${fmt(r.cmts)}</td><td>${fmt(r.posts)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty">暂无数据</td></tr>');
 }
 /* 季度报表 */
 function quarterOf(mon){const m=+mon.slice(5,7);return mon.slice(0,4)+'-Q'+Math.ceil(m/3);}
@@ -1090,11 +1164,11 @@ function quarterAgg(q){
   const map={};
   for(const r of monthAgg()){
     if(quarterOf(r.mon)!==q) continue;
-    if(!map[r.accountId]) map[r.accountId]={accountId:r.accountId,views:0,likes:0,favs:0,cmts:0,posts:0,fansEnd:null,fansEndMon:'',fansStart:null,fansStartMon:'9999'};
+    if(!map[r.accountId]) map[r.accountId]={accountId:r.accountId,views:0,likes:0,favs:0,cmts:0,posts:0,fansDelta:0,fansEnd:null,fansEndMon:''};
     const t=map[r.accountId];
     t.views+=r.views;t.likes+=r.likes;t.favs+=r.favs;t.cmts+=r.cmts;t.posts+=r.posts;
-    if(r.fansEnd!=null&&r.mon>t.fansEndMon){t.fansEnd=r.fansEnd;t.fansEndMon=r.mon;}
-    if(r.fansStart!=null&&r.mon<t.fansStartMon){t.fansStart=r.fansStart;t.fansStartMon=r.mon;}
+    t.fansDelta+=r.fansDelta||0;
+    if(r.fansEnd!=null&&r.mon>=t.fansEndMon){t.fansEnd=r.fansEnd;t.fansEndMon=r.mon;}
   }
   return Object.values(map);
 }
@@ -1102,21 +1176,21 @@ function renderQuarter(){
   const q=$('qSel').value;
   const rows=quarterAgg(q);
   const accName=id=>{const a=accounts.find(a=>a.id===id);return a?esc(`${a.platform}·${a.name}`):esc(id);};
-  $('quarterTable').innerHTML=`<tr><th>季度</th><th>账号</th><th>季末粉丝</th><th>季度净增粉</th><th>总阅读/播放</th><th>总点赞</th><th>总收藏</th><th>总评论</th><th>发布数</th><th>互动率</th></tr>`+
+  $('quarterTable').innerHTML=`<tr><th>季度</th><th>账号</th><th>季末粉丝</th><th>季度净增粉</th><th>区间阅读/播放</th><th>区间点赞</th><th>区间收藏</th><th>区间评论</th><th>区间发布</th><th>互动率</th></tr>`+
     (rows.length?rows.map(r=>{
       const inter=r.views?((r.likes+r.favs+r.cmts)/r.views*100).toFixed(2)+'%':'-';
       return `<tr><td>${q}</td><td>${accName(r.accountId)}</td><td>${fmt(r.fansEnd)}</td>
-      <td style="color:${(r.fansEnd-r.fansStart)>=0?'var(--ink)':'var(--sub)'}">${r.fansEnd!=null&&r.fansStart!=null?(r.fansEnd-r.fansStart>=0?'+':'')+fmt(r.fansEnd-r.fansStart):'-'}</td>
-      <td>${fmt(r.views)}</td><td>${fmt(r.likes)}</td><td>${fmt(r.favs)}</td><td>${fmt(r.cmts)}</td><td>${r.posts}</td><td>${inter}</td></tr>`;
+      <td style="color:${r.fansDelta>=0?'var(--ink)':'var(--sub)'}">${r.fansDelta?(r.fansDelta>0?'+':'')+fmt(r.fansDelta):'-'}</td>
+      <td>${fmt(r.views)}</td><td>${fmt(r.likes)}</td><td>${fmt(r.favs)}</td><td>${fmt(r.cmts)}</td><td>${fmt(r.posts)}</td><td>${inter}</td></tr>`;
     }).join(''):'<tr><td colspan="10" class="empty">该季度暂无数据</td></tr>');
 }
 function exportQuarterCSV(){
   const q=$('qSel').value, rows=quarterAgg(q);
   const accName=id=>{const a=accounts.find(a=>a.id===id);return a?`${a.platform}-${a.name}`:id;};
-  let csv='\ufeff季度,账号,季末粉丝,季度净增粉,总阅读播放,总点赞,总收藏,总评论,发布数,互动率\n';
+  let csv='\ufeff季度,账号,季末粉丝,季度净增粉,区间阅读播放,区间点赞,区间收藏,区间评论,区间发布,互动率\n';
   for(const r of rows){
     const inter=r.views?((r.likes+r.favs+r.cmts)/r.views*100).toFixed(2)+'%':'';
-    csv+=[q,accName(r.accountId),r.fansEnd??'',(r.fansEnd!=null&&r.fansStart!=null)?r.fansEnd-r.fansStart:'',r.views,r.likes,r.favs,r.cmts,r.posts,inter].join(',')+'\n';
+    csv+=[q,accName(r.accountId),r.fansEnd??'',r.fansDelta||'',r.views,r.likes,r.favs,r.cmts,r.posts,inter].join(',')+'\n';
   }
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
@@ -1169,7 +1243,16 @@ function cycleIdea(id){
   it.status=st[(st.indexOf(it.status)+1)%3];
   cloudSave('ideas',ideas); renderIdeas(); renderHome();
 }
-function delIdea(id){markDeleted('ideas',id);cloudSave('ideas',ideas);renderIdeas();renderHome();}
+function delIdea(id){
+  const snap=ideas.slice();
+  removeWithUndo({
+    label:'已删除选题',
+    module:'ideas',
+    apply:function(){ ideas=ideas.filter(function(x){return x.id!==id;}); renderIdeas(); renderHome(); },
+    undo:function(){ ideas=snap; renderIdeas(); renderHome(); },
+    commit:function(){ markDeleted('ideas',id); cloudSave('ideas',ideas); }
+  });
+}
 function renderIdeas(){
   const stT=s=>s==='已发布'?'tag-green':s==='进行中'?'tag-purple':'tag-orange';
   $('ideaTable').innerHTML=`<tr><th>选题</th><th>平台</th><th>状态（点击切换）</th><th>来源</th><th>日期</th><th></th></tr>`+
@@ -1220,7 +1303,16 @@ function previewDietFiles(){
     img.src=url; img.onload=()=>URL.revokeObjectURL(url); box.appendChild(img);
   });
 }
-function delDiet(id){markDeleted('diets',id);cloudSave('diets',diets);renderDiet();renderDietCalendar();renderHome();}
+function delDiet(id){
+  const snap=diets.slice();
+  removeWithUndo({
+    label:'已删除饮食记录',
+    module:'diets',
+    apply:function(){ diets=diets.filter(function(d){return d.id!==id;}); renderDiet(); renderDietCalendar(); renderHome(); },
+    undo:function(){ diets=snap; renderDiet(); renderDietCalendar(); renderHome(); },
+    commit:function(){ markDeleted('diets',id); cloudSave('diets',diets); }
+  });
+}
 /* 每份热量 × 份数 → 实时合计 */
 function updateKcalHint(){
   const per=Math.round(+$('dKcal').value||0), qty=Math.max(0.5,+$('dQty').value||1);
@@ -1452,7 +1544,16 @@ function addLedger(){
   document.querySelectorAll('.cat-chip').forEach(b=>b.classList.remove('on'));
   renderLedger(); renderHome();
 }
-function delLedger(id){markDeleted('ledger',id);cloudSave('ledger',ledger);renderLedger();renderHome();}
+function delLedger(id){
+  const snap=ledger.slice();
+  removeWithUndo({
+    label:'已删除账单',
+    module:'ledger',
+    apply:function(){ ledger=ledger.filter(function(x){return x.id!==id;}); renderLedger(); renderHome(); },
+    undo:function(){ ledger=snap; renderLedger(); renderHome(); },
+    commit:function(){ markDeleted('ledger',id); cloudSave('ledger',ledger); }
+  });
+}
 function renderLedger(){
   const mon=ledgerMonth;
   const cur=ledger.filter(r=>r.date.slice(0,7)===mon);
@@ -1549,8 +1650,24 @@ function wtCommit(){
 }
 function saveQuickWeight(){ wtCommit(); }
 function delQuickWeight(){
-  markDeleted('weights','w:'+wtQuickDate);
-  cloudSave('weights',weights); closeQuickWeight(); renderWeight(); renderHome();
+  const snap=weights.slice();
+  const wid='w:'+wtQuickDate;
+  removeWithUndo({
+    label:'已删除体重记录',
+    module:'weights',
+    apply:function(){
+      closeQuickWeight();            // 关模态：切断 document 级"点空白 wtCommit"监听对撤销链路的干扰
+      $('wtQuickInput').value='';    // 清残留值，防止冒泡重推脏数据
+      weights=weights.filter(function(w){return w.date!==wtQuickDate;});
+      renderWeight(); renderHome();
+    },
+    undo:function(){ weights=snap; renderWeight(); renderHome(); },
+    commit:function(){
+      // 窗口内重录同日期（确定性 id 复现）则不删：墓碑晚于重录会吞掉新值
+      if(weights.some(function(w){return w.id===wid;})) return;
+      markDeleted('weights',wid); cloudSave('weights',weights);
+    }
+  });
 }
 function closeQuickWeight(){$('wtQuick').style.display='none';}
 /* 点击空白处自动完成体重录入 */
@@ -1847,22 +1964,22 @@ function renderPhotos(){
 
 async function delPhoto(id){
   if(!confirm('确定删除这条记录？')) return;
-
   const post = photos.find(p => p.id === id);
-
-  // Delete images from Storage（批量单请求；撤销窗口延迟删除在 D 波加入）
-  if (post && post.imgs) {
-    const paths = post.imgs.filter(img => img && img.path).map(img => img.path);
-    if (paths.length) {
-      try { await supabase.storage.from('photos').remove(paths); } catch(e) { /* silent */ }
+  if(!post) return;
+  const paths = (post.imgs||[]).filter(img => img && img.path).map(img => img.path);
+  const snap = photos.slice();
+  removeWithUndo({
+    label:'已删除照片记录',
+    module:'photos',
+    apply:function(){ photos=photos.filter(function(p){return p.id!==id;}); renderPhotos(); },
+    undo:function(){ photos=snap; renderPhotos(); },
+    commit:async function(){
+      // Storage 文件延迟到撤销窗口结束后才删：撤销则文件完好
+      if(paths.length){ try { await supabase.storage.from('photos').remove(paths); } catch(e) { /* silent */ } }
+      markDeleted('photos', id);
+      cloudSave('photos', photos);
     }
-  }
-
-  // 墓碑删除：另一端也会学到该删除
-  markDeleted('photos', id);
-  cloudSave('photos', photos);
-
-  renderPhotos();
+  });
 }
 
 async function clearPhotos(){
@@ -1898,9 +2015,9 @@ function closeLight(){ $('light').style.display='none'; }
 /* ================= 数据备份与恢复 ================= */
 /* 参与备份的模块（photos 只含元数据，图片本体在 Storage，不打包二进制） */
 const BACKUP_MODULES=['todos','accounts','metrics','ideas','diets','ledger','weights','heightCm','budget'];
-async function exportBackup(){
+async function exportBackup(isPreimport){
   try{
-    const data={version:2,exportedAt:new Date().toISOString(),modules:{}};
+    const data={version:2,exportedAt:new Date().toISOString(),modules:{},meta:{}};
     // 在线：单次查询取全部模块；离线/失败：回退内存（含未同步修改）
     const { data: { session } } = await supabase.auth.getSession();
     const user = session && session.user;
@@ -1912,17 +2029,35 @@ async function exportBackup(){
         fromCloud=true;
       }
     }
+    const localFallback=[];
     if(!fromCloud){
-      for(const m of BACKUP_MODULES){ data.modules[m]=getLocalModule(m); }
-      data.modules.photos=photos;
-      data.fromLocal=true;
+      for(const m of BACKUP_MODULES){ data.modules[m]=getLocalModule(m); localFallback.push(m); }
+      data.modules.photos=photos; localFallback.push('photos');
+      data.meta.fromLocal=true;
     }
+    // 完整性校验：备份模块必须存在且顶层类型正确
+    const typeOk=v=>v===null||typeof v==='number'||Array.isArray(v)||(v&&typeof v==='object');
+    const bad=[];
+    for(const m of BACKUP_MODULES){
+      const v=data.modules[m];
+      if(v===undefined||!typeOk(v)) bad.push(m);
+    }
+    data.meta.badModules=bad;
+    const cnt=a=>Array.isArray(a)?a.length+' 条':'-';
+    const summary=`共 ${Object.keys(data.modules).length} 个模块 · metrics ${cnt(data.modules.metrics)} · photos ${cnt(data.modules.photos)}`+
+      (data.meta.fromLocal?` · ⚠ 以下为本地缓存（可能非最新）：${localFallback.join('、')}`:'')+
+      (bad.length?` · ⚠ 类型异常：${bad.join('、')}`:'');
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
     const a=document.createElement('a');
     a.href=URL.createObjectURL(blob);
-    a.download='hamboo-backup-'+todayStr().replace(/-/g,'')+'.json';
+    a.download=(isPreimport?'hamboo-preimport-':'hamboo-backup-')+
+      (isPreimport?new Date().toISOString().replace(/[-:T]/g,'').slice(0,12):todayStr().replace(/-/g,''))+'.json';
     a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    if(!isPreimport){
+      localStorage.setItem('wb_last_backup_at', String(Date.now()));
+      alert('备份已下载\n'+summary);
+    }
   }catch(e){ alert('导出失败：'+(e.message||e)); }
 }
 function importBackup(){
@@ -1930,20 +2065,31 @@ function importBackup(){
   inp.type='file'; inp.accept='.json,application/json';
   inp.onchange=async()=>{
     const file=inp.files && inp.files[0]; if(!file) return;
-    if(!confirm('导入将覆盖当前各模块的云端数据，确定继续？')) return;
+    if(!confirm('导入将覆盖当前各模块的云端数据；导入前会自动下载当前数据快照（preimport）作回滚点，确定继续？')) return;
     try{
       const parsed=JSON.parse(await file.text());
       const obj=parsed.modules || parsed.data || parsed;
       if(!obj || typeof obj!=='object' || Array.isArray(obj)) throw new Error('文件格式不正确');
-      let n=0;
+      // 1) 导入前自动快照（回滚点）
+      try{ await exportBackup(true); }
+      catch(e){ alert('⚠ 导入前快照生成失败，继续导入将没有回滚点'); }
+      // 2) 按模块校验顶层类型并写入
+      const typeOk=k=>{
+        const v=obj[k];
+        if(k==='budget') return typeof v==='number'||v===null;
+        if(k==='heightCm') return (v&&typeof v==='object')||v===null;
+        return Array.isArray(v);
+      };
+      let okN=0; const failed=[];
       for(const k of Object.keys(obj)){
         const v=obj[k];
         if(v===null||v===undefined) continue;
         if(k!=='photos' && !BACKUP_MODULES.includes(k)) continue;
-        await cloudSave(k,v); n++;
+        if(!typeOk(k)){ failed.push(k); continue; }
+        await cloudSave(k,v); okN++;
       }
       renderAll();
-      alert('导入成功，已写入 '+n+' 个模块');
+      alert(`导入完成：成功 ${okN} 个模块${failed.length?('，类型异常已跳过：'+failed.join('、')):''}\n如结果异常，可用刚下载的 preimport 快照恢复`);
     }catch(e){
       alert('导入失败：'+e.message);
     }

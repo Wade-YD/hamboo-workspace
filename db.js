@@ -117,8 +117,8 @@ function snapshotLocal(module, value) {
   } catch (e) { /* silent */ }
 }
 
-// 轻量 toast（右下提示，不打断操作）
-function showToast(msg) {
+// 轻量 toast（底部提示，不打断操作；可带操作按钮与自定义时长）
+function showToast(msg, actionLabel, actionFn, durationMs) {
   let box = document.getElementById('wb-toast');
   if (!box) {
     box = document.createElement('div');
@@ -126,10 +126,20 @@ function showToast(msg) {
     box.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;background:#000;color:#fff;padding:10px 18px;border-radius:10px;font-size:13px;max-width:80vw;opacity:0;transition:opacity .25s;pointer-events:none';
     document.body.appendChild(box);
   }
+  const oldBtn = document.getElementById('wb-toast-btn');
+  if (oldBtn) oldBtn.remove();
   box.textContent = msg;
+  if (actionLabel) {
+    const btn = document.createElement('span');
+    btn.id = 'wb-toast-btn';
+    btn.textContent = actionLabel;
+    btn.style.cssText = 'margin-left:12px;color:var(--pink,#E9C5BC);cursor:pointer;text-decoration:underline;pointer-events:auto';
+    btn.onclick = function () { box.style.opacity = '0'; if (actionFn) actionFn(); };
+    box.appendChild(btn);
+  }
   box.style.opacity = '1';
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => { box.style.opacity = '0'; }, 3500);
+  showToast._t = setTimeout(() => { box.style.opacity = '0'; }, durationMs || 3500);
 }
 
 // ====== 在线状态 ======
@@ -689,6 +699,9 @@ function enableRealtime() {
         // 回声消除：事件时间戳不晚于最近一次本地写入令牌 → 自己保存触发的事件，跳过重载
         // （用数值比较容忍 PostgREST 与 Realtime 的序列化格式差异）
         if (payload.new && payload.new.updated_at && new Date(payload.new.updated_at) <= new Date(lastWriteAt[module] || 0)) return;
+
+        // 撤销窗口内的他端推送：先把待提交删除落定（避免闪回/撤销回滚他端改动），再正常应用远端状态
+        if (typeof pendingUndoModule === 'function' && pendingUndoModule() === module && typeof commitPendingUndo === 'function') commitPendingUndo();
 
         const fresh = await cloudLoad(module);
         setLocalModule(module, fresh);
