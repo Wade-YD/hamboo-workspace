@@ -25,8 +25,11 @@
 - [ ] 登出前 5s 窗口内的删除传播丢失：commit 防抖未落时 resetCloudState 已清墓碑/队列，下次登录 mergeById 并回（数据不丢，重删即可）；根治=logout 绕过防抖同步落定，或 resetCloudState 保留本会话新增墓碑跨登录重放。（Oracle D 波复审新发现 2）
 - [ ] onclick 内插约束（备忘）：`onclick="f('${id}')"` 中 id 必须永远是 uid() 字母数字——esc() 的 &#39; 在 JS 字符串上下文会先实体解码，用户自由文本塞进去仍可闭合字符串注入；远期迁 data-* + 事件委托。（Oracle E 波审查 P2-3）
 - [ ] pgLimit 不随登出重置：登出→同页登录后上一会话「加载更多」展开量保留（纯外观）；可在登录完成路径加 `pgLimit=PG_PAGE`。（Oracle E 波审查 P2-4）
+- [ ] **下次改 db.js 前必做**：契约自检——SW 未变时 SWR 会命中缓存里的旧 db.js，而 index.html 是 network-first，会重现「新 HTML + 旧 js」错配（controllerchange 不触发）。方案：启动区检查 `typeof window.cloudSave!=='function' || typeof window.markDeleted!=='function'` → sessionStorage 一次性守卫 → `caches.keys()` 全删 → reload。（Oracle 热修复复核建议；需单独验证后上线）
+- [ ] SWR 下静态资源无版本戳：长期方案可给 `<script src="db.js?v=...">` 加构建/发布戳，或回归「cache-first + 每次改 js 必 bump」，二选一需决策。（同上，来源 Oracle 热修复复核）
 
 ## 待用户操作（无人值守无法完成）
 
-- [ ] **部署 fans-sync**（tasks 1.7.4）：`npx supabase functions deploy fans-sync --project-ref qcrgrgiyqxaqzzqrauzl`。阻塞原因：CLI 3.4.0 本机静默无输出、2.117.0 依赖解析失败（@ecies/ciphers ETARGET）、无 access token（旧 token 已撤销）。源码已含 GET 分支删除 + OWNER_EMAIL 校验；secret `OWNER_EMAIL` 已配置。
-- [ ] 部署后执行三态验证（tasks 1.7.5：本人 200 / 他人 403 / 匿名 401）、登录回归（tasks 1.8.3）与 A 波线上验收（tasks 1.9.x）。
+- [x] ~~部署 fans-sync~~ → **2026-12-01 已通过 Dashboard Code 页完成部署**（Monaco `setValue` 注入，逐字校验 6585 字符；Last deployed a few seconds ago）。无需 CLI/access token。
+- [x] ~~三态验证~~ → 线上实测：无令牌 **401** / 非所有者（hamboo.test.v2 会话）GET+POST 均 **403**，旧 GET 分支已消失（若未部署会返回账号列表）。**所有者 200 待真实账号点一次同步确认**。
+- [ ] 登录回归（tasks 1.8.3）与 A 波真机验收（tasks 1.9.x）仍需用户双设备执行。

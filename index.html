@@ -2147,8 +2147,17 @@ if(typeof HOTSPOT_DATA==='undefined'){
   window.HOTSPOT_DATA={updatedAt:'-',briefing:'热点数据未能加载，请联网后刷新',platforms:[],topics:[]};
 }
 
-/* Service Worker：仅生产 https 环境注册（本地 http 调试跳过，避免缓存干扰） */
+/* Service Worker：仅生产 https 环境注册（本地 http 调试跳过，避免缓存干扰）。
+   版本错配守卫：长期未访问的客户端可能用旧 SW 缓存加载了旧 js（新 HTML + 旧 db.js），
+   新 SW 接管时若页面原本已受控则自动刷新一次，消除一次性错配。 */
 if('serviceWorker' in navigator && location.protocol==='https:'){
+  const hadController=!!navigator.serviceWorker.controller;
+  let reloading=false;
+  navigator.serviceWorker.addEventListener('controllerchange',function(){
+    if(!hadController||reloading) return; // 首次安装不刷新
+    reloading=true;
+    location.reload();
+  });
   navigator.serviceWorker.register('sw.js');
 }
 
