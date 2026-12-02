@@ -2163,7 +2163,7 @@ if('serviceWorker' in navigator && location.protocol==='https:'){
 
 /* 启动锁：首次全量渲染推迟到 initCloudData 完成之后（此时模块数据可能仍为 null，
    同步渲染会崩；用户提前输入则会被云端数据覆盖）。db.js 的 initCloudData 完成时
-   会调用 window.__onCloudReady() 解锁；10 秒超时兜底，加载异常时不永久锁死界面。 */
+   会调用 window.__onCloudReady() 解锁；30 秒超时降级，加载异常时不永久锁死界面。 */
 document.body.setAttribute('data-loading','');
 window.__onCloudReady=function(){
   document.body.removeAttribute('data-loading');

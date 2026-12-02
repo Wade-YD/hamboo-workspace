@@ -19,11 +19,11 @@
 
 ### Web 访问
 
-打开 `http://hamboo.space` → 注册账号 → 开始使用。
+打开 `https://hamboo.space` → 使用已分配的账号登录（公开注册已关闭，新账号由所有者在 Supabase 后台创建）。
 
 ### 安装到桌面（推荐 iPad/iPhone）
 
-1. Safari 打开 `http://hamboo.space`
+1. Safari 打开 `https://hamboo.space`（离线能力仅在 https 下注册）
 2. 点击分享按钮 → "添加到主屏幕"
 3. 桌面出现 hamboo 图标，点击即可像 App 一样使用
 
@@ -48,7 +48,7 @@ hamboo.space (GitHub Pages)
 
 ## 账号管理
 
-- **注册**：打开页面 → 点击"注册" → 填写邮箱密码 → 自动登录
+- **账号**：公开注册已关闭；新账号由所有者在 [Supabase 后台](https://supabase.com/dashboard/project/qcrgrgiyqxaqzzqrauzl/auth/users) 创建，然后用邮箱密码登录
 - **切换账号**：侧栏底部"退出登录"→ 重新登录
 - **管理用户**：登录 [Supabase 后台](https://supabase.com/dashboard/project/qcrgrgiyqxaqzzqrauzl/auth/users) 可查看/添加/删除用户
 
@@ -63,7 +63,7 @@ hamboo.space (GitHub Pages)
 ```
 cloud/
 ├── index.html        # 主页面
-├── auth.js           # 登录/注册
+├── auth.js           # 登录（注册已移除）
 ├── db.js             # 数据层 + 离线同步
 ├── supabase.js       # Supabase 客户端配置
 ├── supabase.min.js   # Supabase SDK（本地化）
@@ -73,5 +73,8 @@ cloud/
 ├── schema.sql        # 数据库建表参考
 ├── CNAME             # 自定义域名
 ├── data/hotspots.js  # 热点数据
+├── docs/backlog.md   # 缺陷与优化挂账
+├── fonts/            # 自托管字体（Ma Shan Zheng 子集 + Caveat）
+├── supabase/functions/fans-sync/  # Edge Function（粉丝数同步）
 └── icons/            # PWA 图标
 ```
